@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tech & Trade - Sistema de Inventario</title>
+    <!-- Bootstrap para diseño -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- SheetJS para exportar a Excel nativo (.xlsx) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    
+    <style>
+        body { background-color: #f0f2f5; height: 100vh; overflow: hidden; }
+        .main-container { height: 100vh; display: flex; flex-direction: column; padding: 15px; }
+        
+        /* Layout */
+        .sidebar { height: calc(100vh - 30px); overflow-y: auto; padding-right: 10px; }
+        .content-area { height: calc(100vh - 30px); display: flex; flex-direction: column; }
+        
+        /* Componentes */
+        .card { border: none; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); margin-bottom: 15px; }
+        .table-container { flex-grow: 1; overflow-y: auto; background: white; border-radius: 12px; }
+        
+        /* Scrollbars finos */
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #ccc; border-radius: 10px; }
+        ::-webkit-scrollbar-thumb:hover { background: #bbb; }
+
+        .form-label { font-size: 0.9rem; margin-bottom: 2px; color: #555; }
+        .sticky-top-custom { position: sticky; top: 0; z-index: 10; background: #f0f2f5; padding-bottom: 10px; }
+    </style>
+</head>
+<body>
+
+<div class="container-fluid main-container">
+    <div class="row h-100">
+        
+        <!-- COLUMNA IZQUIERDA: AGREGAR EQUIPOS -->
+        <div class="col-md-3 sidebar">
+            <div class="card h-100">
+                <div class="card-header bg-primary text-white py-3">
+                    <h5 class="m-0" id="formTitle">➕ Agregar Equipo</h5>
+                </div>
+                <div class="card-body">
+                    <form id="inventoryForm" onsubmit="saveItem(event)">
+                        <div id="dynamicFormFields">
+                            <!-- Los campos se generan aquí -->
+                        </div>
+                        <input type="hidden" id="editIndex" value="-1">
+                        <div class="d-grid gap-2 mt-4 sticky-bottom bg-white pt-2">
+                            <button type="submit" class="btn btn-primary shadow-sm" id="btnSubmit">Guardar Registro</button>
+                            <button type="button" class="btn btn-light d-none" id="btnCancel" onclick="resetForm()">Cancelar Edición</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <!-- COLUMNA DERECHA: ADMIN Y TABLA -->
+        <div class="col-md-9 content-area">
+            
+            <!-- SECCIÓN SUPERIOR: ADMINISTRAR CAMPOS Y EXPORTAR -->
+            <div class="card">
+                <div class="card-body py-2">
+                    <div class="row align-items-center">
+    <!-- COLUMNA IZQUIERDA: "col" hace que tome TODO el espacio libre -->
+    <div class="col mb-2 mb-xl-0">
+        <div class="input-group input-group-sm">
+            <input type="text" id="newColumnName" class="form-control" placeholder="Nuevo Campo...">
+            <button class="btn btn-dark" onclick="addColumn()">Añadir</button>
+            <select id="removeColumnSelect" class="form-select border-start-0"></select>
+            <button class="btn btn-outline-danger" onclick="removeColumn()">🗑️</button>
+        </div>
+    </div>
+
+    <!-- COLUMNA DERECHA: "col-auto" hace que tome SOLO el ancho exacto de sus botones -->
+    <div class="col-auto text-end">
+        <button class="btn btn-sm btn-success mx-1 mb-1" onclick="exportToExcel()">📊 Exportar</button>
+        <button class="btn btn-sm btn-info text-white mx-1 mb-1" onclick="downloadDB()">💾 Descargar JSON</button>
+        
+        <label class="btn btn-sm btn-outline-primary mx-1 mb-1" title="Suma los equipos del archivo a los que ya tienes">
+            ➕ Combinar BD <input type="file" accept=".json" style="display: none;" onchange="uploadDB(event, 'merge')" onclick="this.value=null;">
+        </label>
+
+        <label class="btn btn-sm btn-outline-danger mx-1 mb-1" title="Borra tus equipos actuales y pone los del archivo">
+            📂 Reemplazar BD <input type="file" accept=".json" style="display: none;" onchange="uploadDB(event, 'replace')" onclick="this.value=null;">
+        </label>
+    </div>
+</div>
+                </div>
+            </div>
+
+            <!-- SECCIÓN INFERIOR: TABLA DE RESULTADOS -->
+            <div class="table-container shadow-sm">
+                <table class="table table-hover align-middle m-0" id="inventoryTable">
+                    <thead class="table-dark sticky-top">
+                        <tr id="tableHeadRow">
+                            <!-- Cabeceras dinámicas -->
+                        </tr>
+                    </thead>
+                    <tbody id="tableBody">
+                        <!-- Datos -->
+                    </tbody>
+                </table>
+            </div>
+            
+            <div class="mt-2 text-muted small d-flex justify-content-between">
+                <span><strong>Tech & Trade / Bazar SP</strong> - Los datos se guardan localmente.</span>
+                <span id="totalEquipos" class="fw-bold text-primary">Total equipos: 0</span>
+            </div>
+        </div>
+
+    </div>
+</div>
+
+<script>
+    let db = JSON.parse(localStorage.getItem('inventoryDB')) || {
+        columns: ['Marca', 'Modelo', 'Serie', 'Asignado a'],
+        items: []
+    };
+
+    function updateStorage() {
+        localStorage.setItem('inventoryDB', JSON.stringify(db));
+        renderAll();
+    }
+
+    function renderAll() {
+        renderForm();
+        renderTable();
+        renderColumnManager();
+        document.getElementById('totalEquipos').innerText = `Total equipos: ${db.items.length}`;
+    }
+
+    function renderForm() {
+        const container = document.getElementById('dynamicFormFields');
+        container.innerHTML = '';
+        db.columns.forEach(col => {
+            container.innerHTML += `
+                <div class="mb-3">
+                    <label class="form-label fw-bold small text-uppercase">${col}</label>
+                    <input type="text" class="form-control form-control-sm item-input" data-col="${col}" required>
+                </div>
+            `;
+        });
+    }
+
+    function renderTable() {
+        const headRow = document.getElementById('tableHeadRow');
+        const body = document.getElementById('tableBody');
+        headRow.innerHTML = db.columns.map(col => `<th>${col}</th>`).join('');
+        headRow.innerHTML += `<th class="text-end">Acciones</th>`;
+        body.innerHTML = '';
+        db.items.forEach((item, index) => {
+            let row = '<tr>';
+            db.columns.forEach(col => {
+                row += `<td>${item[col] || '-'}</td>`;
+            });
+            row += `
+                <td class="text-end">
+                    <div class="btn-group">
+                        <button class="btn btn-sm btn-outline-warning" onclick="editItem(${index})">✏️</button>
+                        <button class="btn btn-sm btn-outline-danger" onclick="deleteItem(${index})">🗑️</button>
+                    </div>
+                </td>
+            </tr>`;
+            body.innerHTML += row;
+        });
+    }
+
+    function renderColumnManager() {
+        const select = document.getElementById('removeColumnSelect');
+        select.innerHTML = '<option value="">Quitar...</option>';
+        db.columns.forEach(col => {
+            select.innerHTML += `<option value="${col}">${col}</option>`;
+        });
+    }
+
+    function addColumn() {
+        const input = document.getElementById('newColumnName');
+        const newCol = input.value.trim();
+        if (newCol && !db.columns.includes(newCol)) {
+            db.columns.push(newCol);
+            input.value = '';
+            updateStorage();
+        }
+    }
+
+    function removeColumn() {
+        const colToRemove = document.getElementById('removeColumnSelect').value;
+        if (!colToRemove) return;
+        if (confirm(`¿Eliminar campo "${colToRemove}"?`)) {
+            db.columns = db.columns.filter(col => col !== colToRemove);
+            db.items.forEach(item => delete item[colToRemove]);
+            updateStorage();
+        }
+    }
+
+    function saveItem(e) {
+        e.preventDefault();
+        const inputs = document.querySelectorAll('.item-input');
+        const newItem = {};
+        inputs.forEach(input => {
+            newItem[input.getAttribute('data-col')] = input.value;
+        });
+        const editIndex = parseInt(document.getElementById('editIndex').value);
+        if (editIndex === -1) db.items.push(newItem);
+        else db.items[editIndex] = newItem;
+        resetForm();
+        updateStorage();
+    }
+
+    function deleteItem(index) {
+        if (confirm('¿Borrar registro?')) {
+            db.items.splice(index, 1);
+            updateStorage();
+        }
+    }
+
+    function editItem(index) {
+        const item = db.items[index];
+        const inputs = document.querySelectorAll('.item-input');
+        inputs.forEach(input => {
+            input.value = item[input.getAttribute('data-col')] || '';
+        });
+        document.getElementById('editIndex').value = index;
+        document.getElementById('formTitle').innerText = '✏️ Editar Registro';
+        document.getElementById('btnSubmit').innerText = 'Actualizar';
+        document.getElementById('btnSubmit').classList.replace('btn-primary', 'btn-warning');
+        document.getElementById('btnCancel').classList.remove('d-none');
+    }
+
+    function resetForm() {
+        document.getElementById('inventoryForm').reset();
+        document.getElementById('editIndex').value = -1;
+        document.getElementById('formTitle').innerText = '➕ Agregar Equipo';
+        document.getElementById('btnSubmit').innerText = 'Guardar Registro';
+        document.getElementById('btnSubmit').classList.replace('btn-warning', 'btn-primary');
+        document.getElementById('btnCancel').classList.add('d-none');
+    }
+
+    // --- EXPORTAR A EXCEL NATIVO (.XLSX) ---
+    function exportToExcel() {
+        if (db.items.length === 0) return alert('No hay datos para exportar.');
+        
+        // Formatear los datos para asegurar que todas las columnas existan en cada fila
+        const dataForExcel = db.items.map(item => {
+            let formattedItem = {};
+            db.columns.forEach(col => {
+                formattedItem[col] = item[col] || '';
+            });
+            return formattedItem;
+        });
+
+        // Crear hoja y libro de Excel usando SheetJS
+        const worksheet = XLSX.utils.json_to_sheet(dataForExcel, { header: db.columns });
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, worksheet, "Inventario");
+        
+        // Descargar el archivo
+        XLSX.writeFile(workbook, `Inventario_TechTrade_${new Date().getTime()}.xlsx`);
+    }
+
+    function downloadDB() {
+        const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(db, null, 2));
+        const a = document.createElement('a');
+        a.href = dataStr;
+        a.download = "respaldo_inventario.json";
+        a.click();
+    }
+
+    // --- CARGAR BASE DE DATOS (REEMPLAZAR O COMBINAR) ---
+    function uploadDB(event, mode) {
+        const file = event.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            try {
+                const loadedDB = JSON.parse(e.target.result);
+                
+                if (!loadedDB.columns || !loadedDB.items) {
+                    alert('El archivo no tiene el formato correcto.');
+                    return;
+                }
+
+                if (mode === 'replace') {
+                    if (confirm('⚠️ ADVERTENCIA: Esto borrará todos los equipos actuales en tu pantalla y los reemplazará por los del archivo. ¿Deseas continuar?')) {
+                        db = loadedDB;
+                        alert('Base de datos reemplazada con éxito.');
+                    } else {
+                        return;
+                    }
+                } else if (mode === 'merge') {
+                    // 1. Agregar columnas nuevas si el archivo subido las tiene
+                    loadedDB.columns.forEach(col => {
+                        if (!db.columns.includes(col)) {
+                            db.columns.push(col);
+                        }
+                    });
+
+                    // 2. Sumar los equipos
+                    db.items = db.items.concat(loadedDB.items);
+                    alert(`✅ Se combinaron las bases de datos. Se sumaron ${loadedDB.items.length} equipos nuevos.`);
+                }
+                
+                updateStorage();
+            } catch (err) { 
+                alert('Error al leer el archivo. Asegúrate de que sea un JSON válido.'); 
+            }
+        };
+        reader.readAsText(file);
+    }
+
+    renderAll();
+</script>
+</body>
+</html>
